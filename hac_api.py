@@ -52,6 +52,12 @@ DEFAULT_USERNAME = os.getenv("HAC_USERNAME")
 DEFAULT_PASSWORD = os.getenv("HAC_PASSWORD")
 VPN_DEFAULT_TIMEOUT = int(os.getenv("VPN_TIMEOUT", "60"))
 VPN_OFF_RETRY_STEPS = [int(x) for x in os.getenv("VPN_OFF_RETRY_STEPS", "10,30,60").split(",")]
+# Connections to keep usable: while one is CONNECTED but names stop resolving through it
+# (a dead tunnel Tunnelblick still shows as up), it is reconnected.
+VPN_WATCH = [c.strip() for c in os.getenv("VPN_WATCH", "").split(",") if c.strip()]
+VPN_WATCH_INTERVAL = int(os.getenv("VPN_WATCH_INTERVAL", "60"))
+VPN_WATCH_FAILURES = int(os.getenv("VPN_WATCH_FAILURES", "3"))
+VPN_WATCH_COOLDOWN = int(os.getenv("VPN_WATCH_COOLDOWN", "300"))
 
 # --- Logging Setup ---
 log_file = os.path.join(LOG_DIR, "HAC_API.log")
@@ -162,6 +168,54 @@ async def _run_vpn_cmd(cmd: str, connection: str, timeout: Optional[int] = None)
     return stdout
 
 
+async def _vpn_check(connection: str) -> int:
+    """Run the script's 'check': 0 healthy, 6 connected but DNS failing, 7 not connected."""
+    proc = await asyncio.create_subprocess_exec(
+        VPN_SCRIPT_PATH, "-q", "check", connection,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    await proc.communicate()
+    return proc.returncode
+
+
+async def _vpn_watch():
+    """Reconnect watched connections that stay CONNECTED but can no longer resolve names."""
+    failures: Dict[str, int] = {c: 0 for c in VPN_WATCH}
+    logging.info(f"VPN watch: {', '.join(VPN_WATCH)} every {VPN_WATCH_INTERVAL}s")
+    while True:
+        await asyncio.sleep(VPN_WATCH_INTERVAL)
+        for connection in VPN_WATCH:
+            op = vpn_operations.get(connection)
+            if op and op.get("status") in ("pending", "in_progress"):
+                continue
+            try:
+                rc = await _vpn_check(connection)
+            except Exception as e:
+                logging.warning(f"VPN watch: check of '{connection}' failed: {e}")
+                continue
+            if rc != 6:
+                failures[connection] = 0
+                continue
+            failures[connection] += 1
+            logging.warning(f"VPN watch: '{connection}' is connected but DNS fails ({failures[connection]}/{VPN_WATCH_FAILURES})")
+            if failures[connection] < VPN_WATCH_FAILURES:
+                continue
+            failures[connection] = 0
+            try:
+                logging.info(f"VPN watch: reconnecting '{connection}'")
+                await _run_vpn_cmd("reconnect", connection, VPN_DEFAULT_TIMEOUT)
+                logging.info(f"VPN watch: '{connection}' reconnected")
+            except HTTPException as e:
+                logging.error(f"VPN watch: reconnect of '{connection}' failed: {e.detail}")
+            await asyncio.sleep(VPN_WATCH_COOLDOWN)
+
+
+@app.on_event("startup")
+async def _start_vpn_watch():
+    if VPN_WATCH:
+        asyncio.create_task(_vpn_watch())
+
+
 async def _get_status(connection: str) -> Literal["on", "off", "error"]:
     """Always query the actual VPN status."""
     try:
@@ -223,7 +277,7 @@ async def _vpn_on_task(connection: str, op_id: str, revert_timeout: Optional[int
             current = await _get_status(connection)
             op["current_state"] = current
 
-            if current == "on":
+            if current == "on" and await _vpn_check(connection) == 0:
                 op["status"] = "completed"
                 op["current_state"] = "on"
                 logging.info(f"🔄 VPN ON -> completed, status=on (attempt {attempt})")

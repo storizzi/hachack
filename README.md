@@ -70,6 +70,10 @@ This toolkit is designed for developers, system administrators, and DevOps engin
 | `HAC_TIMEOUT`     | Default timeout for HAC calls (seconds)             | `30` (if unset)                    |
 | `VPN_SCRIPT_PATH` | Path to your VPN control script                     | `/usr/local/bin/tunnel-control.sh` |
 | `VPN_TIMEOUT`     | Default auto-revert timeout for VPN (seconds)       | `60`                               |
+| `VPN_WATCH`       | Connections to keep usable: reconnected when CONNECTED but DNS fails through them | `Work VPN` |
+| `VPN_WATCH_INTERVAL` | Seconds between checks                           | `60`                               |
+| `VPN_WATCH_FAILURES` | Failed checks in a row before reconnecting       | `3`                                |
+| `VPN_WATCH_COOLDOWN` | Seconds to wait after a reconnect                | `300`                              |
 
 Load variables from a `.env` file by default.
 

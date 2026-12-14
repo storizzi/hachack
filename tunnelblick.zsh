@@ -10,6 +10,7 @@ CONFIG[timeout]=30            # Timeout in seconds for operations
 CONFIG[poll_interval]=1       # Status polling interval in seconds
 CONFIG[verbose]=0             # Verbose output (0=off, 1=on)
 CONFIG[quiet]=0               # Quiet mode (0=off, 1=on)
+CONFIG[health_host]=${TUNNELBLICK_HEALTH_HOST:-www.apple.com}  # Name that must resolve while connected
 
 # Exit codes
 SUCCESS=0
@@ -18,6 +19,8 @@ ERR_CONNECTION_NOT_FOUND=2
 ERR_TUNNELBLICK_NOT_RUNNING=3
 ERR_OPERATION_TIMEOUT=4
 ERR_OPERATION_FAILED=5
+ERR_UNHEALTHY=6               # Connected, but DNS lookups fail through the tunnel
+ERR_NOT_CONNECTED=7
 
 # Function to print help message
 function show_help() {
@@ -30,7 +33,13 @@ Commands:
   connect <connection>    Connect to the specified VPN
   disconnect [connection] Disconnect from the specified VPN or all active VPNs if none specified
   toggle <connection>     Toggle connection state
+  check <connection>      Exit 0 if connected and DNS works, 6 if connected but DNS fails, 7 if not connected
+  reconnect <connection>  Disconnect and connect again
   monitor <connection>    Monitor connection status continuously
+
+A connection that reports CONNECTED but cannot resolve names (the tunnel died while
+Tunnelblick still shows it up, e.g. after the Mac wakes) is unhealthy: 'connect'
+reconnects it. The name checked is \$TUNNELBLICK_HEALTH_HOST (default www.apple.com).
 
 Options:
   -t, --timeout SEC       Set timeout for operations (default: ${CONFIG[timeout]}s)
@@ -118,6 +127,46 @@ function connection_exists() {
 function get_connection_state() {
     local connection_name="$1"
     osascript -e "tell application \"Tunnelblick\" to get state of first configuration where name is \"$connection_name\""
+}
+
+# Function to check that names resolve (two tries, 5s each)
+function dns_works() {
+    local i
+    for i in 1 2; do
+        host -W 5 "${CONFIG[health_host]}" >/dev/null 2>&1 && return $SUCCESS
+        sleep 1
+    done
+    return $ERR_UNHEALTHY
+}
+
+# Function to check a connection is connected and usable
+function check_connection() {
+    local connection_name="$1"
+
+    ensure_tunnelblick_running || return $?
+    connection_exists "$connection_name" || {
+        log "error" "Connection '$connection_name' not found"
+        return $ERR_CONNECTION_NOT_FOUND
+    }
+
+    local conn_state=$(get_connection_state "$connection_name")
+    if [[ "$conn_state" != "CONNECTED" ]]; then
+        log "info" "'$connection_name' is not connected (state: $conn_state)"
+        return $ERR_NOT_CONNECTED
+    fi
+    if dns_works; then
+        log "info" "'$connection_name' is connected and healthy"
+        return $SUCCESS
+    fi
+    log "warning" "'$connection_name' is CONNECTED but '${CONFIG[health_host]}' does not resolve"
+    return $ERR_UNHEALTHY
+}
+
+# Function to disconnect and connect again
+function reconnect_vpn() {
+    local connection_name="$1"
+    disconnect_vpn "$connection_name" || return $?
+    connect_vpn "$connection_name"
 }
 
 # Function to list all available connections
@@ -214,8 +263,12 @@ function connect_vpn() {
     # Check current status
     local conn_state=$(get_connection_state "$connection_name")
     if [[ "$conn_state" == "CONNECTED" ]]; then
-        log "info" "Connection '$connection_name' is already connected"
-        return $SUCCESS
+        if dns_works; then
+            log "info" "Connection '$connection_name' is already connected"
+            return $SUCCESS
+        fi
+        log "warning" "Connection '$connection_name' is CONNECTED but '${CONFIG[health_host]}' does not resolve; reconnecting"
+        disconnect_vpn "$connection_name" || return $?
     fi
 
     log "info" "Connecting to '$connection_name'..."
@@ -407,6 +460,14 @@ case "$command" in
             exit $ERR_INVALID_ARGS
         fi
         toggle_vpn "$1"
+        exit $?
+        ;;
+    check|reconnect)
+        if [[ -z "$1" ]]; then
+            log "error" "Connection name required for '$command' command"
+            exit $ERR_INVALID_ARGS
+        fi
+        if [[ "$command" == check ]]; then check_connection "$1"; else reconnect_vpn "$1"; fi
         exit $?
         ;;
     monitor)

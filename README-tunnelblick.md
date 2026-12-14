@@ -48,10 +48,16 @@ A powerful zsh script for controlling Tunnelblick VPN connections on macOS from 
 
 - `list` - List all available connections with status
 - `status [connection]` - Show status of all or a specific connection
-- `connect <connection>` - Connect to a VPN with status polling
+- `connect <connection>` - Connect to a VPN with status polling; a connection that shows CONNECTED but can't resolve names is reconnected
 - `disconnect [connection]` - Disconnect from a VPN (waits for full DISCONNECTED state) or all active VPNs if none specified
 - `toggle <connection>` - Toggle connection state
 - `monitor <connection>` - Continuously monitor connection status
+- `check <connection>` - Whether the connection is usable: connected, and names resolve through it
+- `reconnect <connection>` - Disconnect, then connect again
+
+A tunnel can die while Tunnelblick still shows it CONNECTED (often after the Mac wakes): every
+DNS lookup then fails. `check` and `connect` detect this by resolving `$TUNNELBLICK_HEALTH_HOST`
+(default `www.apple.com`).
 
 ### Options
 
@@ -96,6 +102,8 @@ The script uses these exit codes for proper error handling in automation:
 - `3`: Tunnelblick not running
 - `4`: Operation timeout
 - `5`: Operation failed
+- `6`: Connected, but names don't resolve (`check`)
+- `7`: Not connected (`check`)
 
 ## Automation Examples
 
