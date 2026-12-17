@@ -1,6 +1,25 @@
 # Version History
 
-## v0.1.1 - 2025-02-12
+## v0.2.0 - 2026-12-17
+
+### Read-only replica
+
+- `HACClient.execute_groovy_script(script, replica=True)` and `"replica": true` on `POST /execute_groovy` run read-only Groovy scripts on SAP Commerce's read-only database replica, through a wrapper (`read_replica.py`) that switches a new thread to the replica, checks the database is read only, and runs the script there with HAC's binding.
+
+### VPN reliability
+
+- `tunnelblick.zsh` treats `EXITING` as Tunnelblick's idle state, which is what it is. Disconnect no longer waits out its timeout, and connect no longer fails when the state still reads `EXITING` just after the connect command.
+- No more hangs: AppleScript calls have hard time limits, and waits run on the wall clock. The API kills a VPN script that overruns.
+- The API's VPN ON no longer turns the VPN straight back off when an auto-revert timeout is set.
+- Connection names match exactly and are passed to AppleScript as arguments.
+
+### Tests
+
+- `tests/` (pytest), runnable with no HAC server or VPN.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full list.
+
+## v0.1.1 - 2026-02-12
 
 ### VPN Reliability Fixes
 

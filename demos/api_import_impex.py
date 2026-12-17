@@ -1,4 +1,3 @@
-import sys
 import os
 import requests
 import urllib3
@@ -55,7 +54,7 @@ def import_impex():
         print("\n✅ ImpEx Import Successful!")
         print(f"📋 Message: {data['impex_result']}")
     
-    except requests.exceptions.HTTPError as e:
+    except requests.exceptions.HTTPError:
         print(f"❌ ImpEx Import Failed: {response.status_code} {response.text}")
     
     except requests.exceptions.RequestException as e:

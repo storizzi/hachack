@@ -44,7 +44,7 @@ def test_login():
         print("\n=== API Response ===")
         print(data)
     
-    except requests.exceptions.HTTPError as e:
+    except requests.exceptions.HTTPError:
         print(f"❌ Login failed: {response.status_code} {response.text}")
         sys.exit(1)
     

@@ -3,6 +3,7 @@ import requests
 from bs4 import BeautifulSoup
 import re
 import json
+from read_replica import wrap_for_read_replica
 
 class DebugConfig:
     """Granular debug configuration for HAC operations."""
@@ -66,6 +67,8 @@ class HACClient:
     """
 
     def __init__(self, hac_url, username, password, timeout=60, debug=False):
+        if timeout is None:
+            timeout = 60  # requests would otherwise wait for ever on a stuck HAC
         self.hac_url = hac_url.rstrip("/")  # Ensure no trailing slash
         self.username = username
         self.password = password
@@ -183,8 +186,17 @@ class HACClient:
             self._log(f"❌ Error retrieving CSRF token: {e}")
             return False
 
-    def execute_groovy_script(self, script, commit=False):
-        """Executes a Groovy script in HAC and returns the output."""
+    def execute_groovy_script(self, script, commit=False, replica=False):
+        """Executes a Groovy script in HAC and returns the output.
+
+        replica=True runs the script on the read-only database replica, in a thread of its own (see
+        read_replica.py). It is for scripts that only read, so it cannot be combined with commit=True.
+        """
+        if replica and commit:
+            raise ValueError("replica=True cannot be combined with commit=True: the replica is read only, "
+                             "and outside HAC's transaction nothing would be rolled back")
+        if replica:
+            script = wrap_for_read_replica(script)
         if not self.is_authenticated():
             print("❌ Cannot execute script. User is not authenticated. Call login() first.")
             return None
@@ -209,7 +221,7 @@ class HACClient:
 
             groovy_execute_url = f"{self.hac_url}/console/scripting/execute"
             self.debug_config.log_outgoing_request(f"POST {groovy_execute_url}")
-            self.debug_config.log_outgoing_data(f"Groovy payload: {{'script': '[SCRIPT_CONTENT]', 'scriptType': 'groovy', 'commit': '{commit}', '_csrf': '{self.csrf_token}'}}")
+            self.debug_config.log_outgoing_data(f"Groovy payload: {{'script': '[SCRIPT_CONTENT]', 'scriptType': 'groovy', 'commit': '{commit}', 'replica': '{replica}', '_csrf': '{self.csrf_token}'}}")
             response = self.session.post(groovy_execute_url, data=groovy_payload, headers=groovy_headers, timeout=self.timeout)
             
             self.debug_config.log_incoming_request(f"Response status: {response.status_code}")
@@ -221,7 +233,7 @@ class HACClient:
                 self._log("❌ Groovy script execution failed with errors!")
                 return {
                     "executionResult": None,
-                    "outputText": None,
+                    "outputText": json_response.get("outputText"),  # what ran before the failure
                     "stacktraceText": json_response["stacktraceText"]
                 }
             else:

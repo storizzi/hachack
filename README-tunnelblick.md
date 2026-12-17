@@ -12,9 +12,20 @@ A powerful zsh script for controlling Tunnelblick VPN connections on macOS from 
 - Configurable timeouts and polling intervals
 - Verbose and quiet output modes
 - Proper exit codes for use in automation
-- Exact state matching to prevent false positives (e.g. DISCONNECTED no longer matches as CONNECTED)
-- Disconnect waits for full DISCONNECTED state rather than returning on transitional EXITING
-- Explicit handling of intermediate states (SLEEP, RECONNECTING) during connect operations
+- Exact state and name matching (`g` does not match `gd`; DISCONNECTED does not match CONNECTED)
+- Never hangs: every AppleScript call has a hard time limit, and every wait runs on the wall clock
+- Names with quotes or other special characters are passed to Tunnelblick safely
+
+## Tunnelblick States
+
+Tunnelblick reports a connection that is not connected as `EXITING`: that is its idle state, not a
+transition. `CONNECTED` means up, and anything else (`CONNECTING`, `WAIT`, `AUTH`, `GET_CONFIG`,
+`ASSIGN_IP`, `ADD_ROUTES`, `RECONNECTING`, `SLEEP`, ...) is on the way up or down.
+
+- `disconnect` sends the disconnect for any state that is not idle, and succeeds once the state is `EXITING`.
+- `connect` waits for `CONNECTED`. Just after the connect command the state can still read `EXITING`, so
+  that counts as a failure only once the connection has started and dropped back to idle, or has not
+  started within `TUNNELBLICK_START_GRACE` seconds.
 
 ## Requirements
 
@@ -157,6 +168,16 @@ fi
 - **Error: Connection not found**: Verify the exact connection name in Tunnelblick by running the `list` command
 - **Operation timed out**: Increase timeout with `-t` option if your connections take longer to establish
 - **Tunnelblick not running**: The script will try to launch Tunnelblick automatically, but make sure it's installed correctly
+- **Tunnelblick does not answer**: Each AppleScript call gives up after `TUNNELBLICK_OSA_TIMEOUT` seconds (default 15) and is treated as no answer. The command keeps asking until its `-t` timeout, then exits with `4`
+- **First use asks for permission**: macOS asks whether your terminal (or the API's Python) may control Tunnelblick. Until it is allowed, every call fails as "no answer"
+
+### Environment Variables
+
+| Variable | Meaning | Default |
+| -------- | ------- | ------- |
+| `TUNNELBLICK_HEALTH_HOST` | Name that must resolve while connected (`check`, `connect`) | `www.apple.com` |
+| `TUNNELBLICK_OSA_TIMEOUT` | Most seconds one Tunnelblick AppleScript call may take | `15` |
+| `TUNNELBLICK_START_GRACE` | Seconds a connect may stay idle before it counts as not started | `10` |
 
 ### Debugging
 

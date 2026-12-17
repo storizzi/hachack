@@ -1,5 +1,4 @@
 import os
-import requests
 import argparse
 import logging
 import asyncio
@@ -121,6 +120,8 @@ def get_hac_client(hac_url: str = None, username: str = None, password: str = No
     username = username or DEFAULT_USERNAME
     password = password or DEFAULT_PASSWORD
     timeout = timeout if timeout is not None else DEFAULT_TIMEOUT
+    if timeout is None:
+        timeout = 30  # never None: requests would then wait for ever on a stuck HAC
     if not hac_url or not username or not password:
         raise HTTPException(status_code=400, detail="HAC credentials must be provided.")
 
@@ -130,27 +131,50 @@ def get_hac_client(hac_url: str = None, username: str = None, password: str = No
 
 # --- VPN Utility Functions ---
 
+VPN_SCRIPT_DEFAULT_TIMEOUT = 30  # tunnelblick.zsh's own default for -t
+VPN_SCRIPT_GRACE = 30            # beyond the script's timeout, before the API kills it
+
+
+async def _run_script(args: list, limit: float):
+    """Run the VPN script with a hard time limit. The process is killed if it overruns or the
+    calling task is cancelled, so a stuck Tunnelblick can never hold an operation forever."""
+    proc = await asyncio.create_subprocess_exec(
+        *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        stdin=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        stdout_bytes, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=limit)
+    except BaseException:
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=5)
+            except BaseException:
+                pass
+        raise
+    return proc.returncode, stdout_bytes.decode(errors="replace").strip(), stderr_bytes.decode(errors="replace").strip()
+
+
 async def _run_vpn_cmd(cmd: str, connection: str, timeout: Optional[int] = None) -> str:
     """Invoke Tunnelblick wrapper asynchronously, treating redundant operations as success."""
     args = [VPN_SCRIPT_PATH]
     if timeout is not None:
         args.extend(["-t", str(timeout)])
     args.extend([cmd, connection])
+    # reconnect is a disconnect and a connect, each with the script's timeout
+    script_timeout = (timeout if timeout is not None else VPN_SCRIPT_DEFAULT_TIMEOUT) * (2 if cmd == "reconnect" else 1)
+    limit = script_timeout + VPN_SCRIPT_GRACE
 
     try:
         log_outgoing_request(f"VPN command: {cmd} on connection: {connection}")
-        proc = await asyncio.create_subprocess_exec(
-            *args,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout_bytes, stderr_bytes = await proc.communicate()
+        returncode, stdout, stderr = await _run_script(args, limit)
     except FileNotFoundError:
         raise HTTPException(status_code=500, detail=f"VPN script '{VPN_SCRIPT_PATH}' not found. Please set VPN_SCRIPT_PATH correctly.")
-
-    stdout = stdout_bytes.decode().strip()
-    stderr = stderr_bytes.decode().strip()
-    returncode = proc.returncode
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail=f"VPN script '{cmd}' on '{connection}' did not finish within {limit}s and was stopped")
 
     logging.debug(f"VPN script '{cmd}' on '{connection}': returncode={returncode}, stdout='{stdout}', stderr='{stderr}'")
 
@@ -170,12 +194,11 @@ async def _run_vpn_cmd(cmd: str, connection: str, timeout: Optional[int] = None)
 
 async def _vpn_check(connection: str) -> int:
     """Run the script's 'check': 0 healthy, 6 connected but DNS failing, 7 not connected."""
-    proc = await asyncio.create_subprocess_exec(
-        VPN_SCRIPT_PATH, "-q", "check", connection,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-    )
-    await proc.communicate()
-    return proc.returncode
+    try:
+        returncode, _, _ = await _run_script([VPN_SCRIPT_PATH, "-q", "check", connection], 60)
+    except asyncio.TimeoutError:
+        return 4
+    return returncode
 
 
 async def _vpn_watch():
@@ -216,7 +239,10 @@ async def _start_vpn_watch():
         asyncio.create_task(_vpn_watch())
 
 
-async def _get_status(connection: str) -> Literal["on", "off", "error"]:
+VPN_IDLE_STATES = ("EXITING", "DISCONNECTED")  # Tunnelblick's states for "not connected"
+
+
+async def _get_status(connection: str) -> Literal["on", "off", "changing", "error"]:
     """Always query the actual VPN status."""
     try:
         out = await _run_vpn_cmd("status", connection)
@@ -227,7 +253,10 @@ async def _get_status(connection: str) -> Literal["on", "off", "error"]:
             state_token = out.strip()
         if state_token == "CONNECTED":
             return "on"
-        return "off"
+        if state_token in VPN_IDLE_STATES:
+            return "off"
+        # CONNECTING, AUTH, RECONNECTING, SLEEP, ...: neither, so on and off both still act
+        return "changing"
     except HTTPException as e:
         logging.error(f"Failed to get VPN status for '{connection}': {e.detail}")
         return "error"
@@ -305,39 +334,10 @@ async def _vpn_on_task(connection: str, op_id: str, revert_timeout: Optional[int
             op["status"] = "failed"
             logging.error(f"❌ VPN ON -> failed after {max_attempts} attempts")
 
-        # Schedule revert (safety net) if VPN is now on and timeout requested
+        # Safety net: turn the VPN off again after revert_timeout, unless another operation takes over
+        # first. This task stays the connection's active task while it waits, so a later PUT cancels it.
         if op["status"] == "completed" and revert_timeout and revert_timeout > 0:
-            existing = active_vpn_tasks.pop(connection, None)
-            if existing:
-                existing.cancel()
-            revert_task = asyncio.create_task(
-                _vpn_off_task(connection, _new_operation_id(), is_revert=True),
-                name=f"revert-{connection}-{time.time()}"
-            )
-            # Store revert info but don't overwrite the current operation yet
-            logging.info(f"🕒 Scheduled VPN OFF revert for '{connection}' in {revert_timeout}s")
-            await asyncio.sleep(revert_timeout)
-            # After timeout, launch the off task
-            if connection in vpn_operations and vpn_operations[connection].get("operation_id") == op_id:
-                # Only revert if no other operation has taken over
-                vpn_operations[connection] = {
-                    "operation_id": _new_operation_id(),
-                    "connection": connection,
-                    "action": "off",
-                    "is_revert": True,
-                    "target_state": "off",
-                    "status": "pending",
-                    "current_state": op.get("current_state", "unknown"),
-                    "attempt": 0,
-                    "max_attempts": len(VPN_OFF_RETRY_STEPS),
-                    "retry_steps": VPN_OFF_RETRY_STEPS,
-                    "current_step_timeout": VPN_OFF_RETRY_STEPS[0] if VPN_OFF_RETRY_STEPS else 0,
-                    "started_at": time.time(),
-                    "started_at_iso": datetime.now().isoformat(),
-                    "step_started_at": time.time(),
-                    "error": None,
-                }
-                await _vpn_off_task_inner(connection)
+            await _schedule_revert_via_off(connection, op_id, revert_timeout)
 
     except asyncio.CancelledError:
         op["status"] = "cancelled"
@@ -386,7 +386,7 @@ async def _vpn_off_task_inner(connection: str):
             # Try to disconnect
             try:
                 logging.info(f"{label} step {attempt}/{len(retry_steps)}: disconnect '{connection}' (will wait {step_timeout}s)")
-                await _run_vpn_cmd("disconnect", connection)
+                await _run_vpn_cmd("disconnect", connection, step_timeout)
                 final = await _get_status(connection)
                 op["current_state"] = final
                 if final == "off":
@@ -631,19 +631,20 @@ class GroovyRequest(BaseModel):
     username: str
     password: str
     script: str
+    replica: bool = False  # run on the read-only database replica (read-only scripts; see read_replica.py)
 
 @app.post("/execute_groovy")
 async def execute_groovy(request: GroovyRequest):
     """Execute a Groovy script with all parameters in the JSON body."""
     log_incoming_request(f"Groovy execution request for HAC URL: {request.hac_url}")
     if DEBUG_INCOMING_DATA:
-        log_incoming_data(f"Groovy request payload: {{'hac_url': '{request.hac_url}', 'username': '{request.username}', 'password': '[REDACTED]', 'script': '[SCRIPT_CONTENT]'}}")
+        log_incoming_data(f"Groovy request payload: {{'hac_url': '{request.hac_url}', 'username': '{request.username}', 'password': '[REDACTED]', 'script': '[SCRIPT_CONTENT]', 'replica': {request.replica}}}")
 
     hac = get_hac_client(request.hac_url, request.username, request.password)
     if not hac.is_authenticated():
         if not hac.login().get("success"):
             raise HTTPException(status_code=401, detail="Login failed before executing Groovy script.")
-    result = hac.execute_groovy_script(request.script)
+    result = hac.execute_groovy_script(request.script, replica=request.replica)
     if result:
         if DEBUG_OUTGOING_DATA:
             log_outgoing_data(f"Groovy execution result: {result}")
@@ -673,7 +674,7 @@ async def import_impex(request: ImpExRequest):
             log_outgoing_data(f"ImpEx import result: {result}")
         return result
     logging.warning("❌ ImpEx import failed")
-    return {"success": False, "impex_result": "Import failed", "impex_details": result.get("impex_details", "Unknown error")}
+    return {"success": False, "impex_result": "Import failed", "impex_details": (result or {}).get("impex_details", "Unknown error")}
 
 @app.post("/import_impex_file")
 async def import_impex_file(
@@ -707,7 +708,7 @@ async def import_impex_file(
             log_outgoing_data(f"ImpEx file import result: {result}")
         return {"success": True, "impex_result": result["impex_result"], "file_path": file_path if retain else None}
     logging.warning(f"❌ ImpEx file '{new_filename}' import failed")
-    return {"success": False, "impex_result": "Import failed", "impex_details": result.get("impex_details", "Unknown error")}
+    return {"success": False, "impex_result": "Import failed", "impex_details": (result or {}).get("impex_details", "Unknown error")}
 
 @app.get("/")
 async def root():

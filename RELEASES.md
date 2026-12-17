@@ -2,7 +2,25 @@
 
 This document contains the release notes for the Hac Hack project. It provides a comprehensive overview of changes, new features, and improvements in each version. The goal is to keep users informed about the evolution of the project and to document the history of changes.
 
-## [0.1.0] - 2025-10-09
+## [0.2.0] - 2026-12-17
+
+### Read-only database replica and VPN reliability
+
+**Run reports on the read-only replica.** `HACClient.execute_groovy_script(script, replica=True)`, or
+`"replica": true` on `POST /execute_groovy`, runs a read-only Groovy script on SAP Commerce's read-only
+database replica instead of the primary database. HAC's own thread can't switch, because it holds a
+transaction, so the script runs in a thread of its own. The output starts with a `REPLICA=` line
+naming the data source it ran on. See [README-client.md](README-client.md#running-on-the-read-only-database-replica).
+
+**Tunnelblick control that doesn't hang.** Disconnects used to wait out their whole timeout, and
+could hang when Tunnelblick stopped answering. Connects could fail at once. Through the API,
+turning a VPN on could turn it straight back off. All of these are fixed.
+
+**Tests.** A pytest suite in `tests/` that needs no HAC server or VPN.
+
+Full details: [CHANGELOG.md](CHANGELOG.md) and [VERSIONS.md](VERSIONS.md).
+
+## [0.1.0] - 2025-11-14
 
 ### Initial Release
 

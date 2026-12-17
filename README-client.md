@@ -408,6 +408,45 @@ if result:
         print(result["stacktraceText"])
 ```
 
+### Running on the Read-Only Database Replica
+
+SAP Commerce environments with a read-only database replica (SAP Commerce Cloud configures one as
+`readonly`) can run reports there instead of on the primary database. Pass `replica=True`:
+
+```python
+result = hac.execute_groovy_script(groovy_script, replica=True)
+print(result["outputText"])   # starts with REPLICA=readonly (replica=true, database READ_ONLY, ...)
+```
+
+**Why it needs a wrapper.** HAC runs every Groovy script inside a transaction (rolled back when commit
+is off). While a transaction is open, the platform keeps the thread on the primary database:
+`Tenant.activateSlaveDataSource()` has no effect and FlexibleSearch ignores the
+`ctx.enable.fs.on.read-replica` session attribute. So `replica=True` sends your script wrapped
+([`read_replica.py`](read_replica.py)): the wrapper starts a new thread, opens a session there as
+HAC's user and language, switches it to the replica (`flexiblesearch.readOnly.datasource`, else the
+first configured one), and runs your script unchanged with HAC's binding (`spring`, `out`, ...).
+
+**What it checks and prints.**
+
+| Situation | Output | Script runs? |
+| --------- | ------ | ------------ |
+| Replica in use and the database answers `READ_ONLY` | `REPLICA=readonly (replica=true, database READ_ONLY, ...)` | Yes |
+| Replica configured, but not in use or not read only | `RESULT=ERROR read-only replica not in use - the script was not run` | No |
+| No replica configured (e.g. a local server) | `REPLICA_NOTE=... ran on the primary database` | Yes, on the primary |
+
+The read-only check uses SQL Server's `DATABASEPROPERTYEX(DB_NAME(), 'Updateability')`, which is what
+SAP Commerce Cloud runs on. On another database it reports `unknown (...)`, and where a replica is
+configured the script is not run.
+
+**Limits.**
+- Read-only scripts only: `replica=True` with `commit=True` raises `ValueError` before anything is sent.
+  Outside HAC's transaction nothing would be rolled back.
+- The script runs in a separate thread, so anything it relies on from HAC's own thread (thread locals,
+  an open transaction) is not there. The session user and language are copied over.
+- The HAC request is still limited by any gateway timeout in front of HAC (around 60s on SAP Commerce
+  Cloud). If a long script times out, the client receives `None`, but the script may still finish on the
+  server.
+
 ### Advanced Usage with Error Handling
 
 ```python
@@ -604,6 +643,7 @@ Debug mode provides:
 ### Core Files
 
 - [`hac_client.py`](hac_client.py:1) - Main HACClient class implementation
+- [`read_replica.py`](read_replica.py:1) - Wrapper that runs a Groovy script on the read-only database replica
 - [`requirements.txt`](requirements.txt:1) - Python dependencies
 
 ### Demo Scripts
