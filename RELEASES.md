@@ -13,8 +13,11 @@ transaction, so the script runs in a thread of its own. The output starts with a
 naming the data source it ran on. See [README-client.md](README-client.md#running-on-the-read-only-database-replica).
 
 **Tunnelblick control that doesn't hang.** Disconnects used to wait out their whole timeout, and
-could hang when Tunnelblick stopped answering. Connects could fail at once. Through the API,
-turning a VPN on could turn it straight back off. All of these are fixed.
+could hang when Tunnelblick stopped answering. Connects could fail at once. All of these are fixed.
+
+**Behaviour change.** When the API turned a VPN on, its automatic turn-off (`timeout`, default
+`VPN_TIMEOUT`) never happened, so the VPN stayed on. It now turns off after the timeout. Pass
+`timeout=0` to keep it on.
 
 **Tests.** A pytest suite in `tests/` that needs no HAC server or VPN.
 

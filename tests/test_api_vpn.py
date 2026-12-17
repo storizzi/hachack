@@ -109,3 +109,16 @@ def test_status_mapping(tmp_path, monkeypatch, state, expected):
     script.chmod(0o755)
     monkeypatch.setattr(hac_api, "VPN_SCRIPT_PATH", str(script))
     assert asyncio.run(hac_api._get_status("v")) == expected
+
+
+def test_put_on_reverts_after_its_timeout_and_timeout_0_stays_on(vpn):
+    # through the endpoint: before 0.2.0 the ON operation cancelled itself and never reverted
+    async def go(timeout):
+        hac_api.vpn_operations.clear(); hac_api.active_vpn_tasks.clear(); vpn.state = "off"; vpn.cmds.clear()
+        await hac_api.vpn_control(connection="v", action="on", timeout=timeout)
+        await asyncio.sleep(0.3)
+        assert vpn.state == "on"
+        await asyncio.sleep(1.2)
+        return vpn.state
+    assert asyncio.run(go(1)) == "off"
+    assert asyncio.run(go(0)) == "on"
