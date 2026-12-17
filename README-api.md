@@ -99,7 +99,7 @@ When making API requests with curl, include the client certificate and key:
 ```sh
 curl -k --cert certs/client/client-cert.pem \
      --key certs/client/client-key.pem \
-     https://localhost:8037/ping
+     https://localhost:8037/
 ```
 
 ## API Endpoints
@@ -108,13 +108,13 @@ The API provides the following endpoints for HAC operations:
 
 | Method | Path                 | Description                              | Parameters                                                                        |
 | ------ | -------------------- | ---------------------------------------- | --------------------------------------------------------------------------------- |
-| GET    | `/ping`              | Health check                             | —                                                                                 |
+| GET    | `/`                  | Health check                             | —                                                                                 |
 | POST   | `/login`             | Login to HAC                             | JSON body: `hac_url`, `username`, `password`                                      |
-| POST   | `/execute_groovy`    | Execute a Groovy script                  | JSON body: `hac_url`, `username`, `password`, `script`                            |
+| POST   | `/execute_groovy`    | Execute a Groovy script                  | JSON body: `hac_url`, `username`, `password`, `script`, optional `replica` (bool) |
 | POST   | `/import_impex`      | Import an ImpEx script                   | JSON body: `hac_url`, `username`, `password`, `script`                            |
 | POST   | `/import_impex_file` | Upload & import an ImpEx file            | Form-data: `hac_url`, `username`, `password`, `file`, `retain`                    |
-| GET    | `/vpn-service`       | Get VPN tunnel status                    | Query: `connection`                                                               |
-| PUT    | `/vpn-service`       | Connect / disconnect / revert VPN tunnel | Query: `connection`, `action` (`on`/`off`/`revert`), optional `timeout` (seconds) |
+| GET    | `/vpn`               | Get VPN tunnel status                    | Query: `connection`                                                               |
+| PUT    | `/vpn`               | Connect / disconnect / revert VPN tunnel | Query: `connection`, `action` (`on`/`off`/`revert`), optional `timeout` (seconds) |
 
 > 🔒 All endpoints require mutual TLS and return JSON responses.
 
@@ -127,7 +127,7 @@ The following examples demonstrate how to use the API endpoints with curl comman
 ```sh
 curl -k --cert certs/client/client-cert.pem \
      --key certs/client/client-key.pem \
-     https://localhost:8037/ping
+     https://localhost:8037/
 ```
 
 This endpoint checks if the API server is running and accessible. It returns a simple JSON response indicating the service status.
@@ -135,8 +135,7 @@ This endpoint checks if the API server is running and accessible. It returns a s
 **Response:**
 ```json
 {
-  "status": "ok",
-  "message": "Hac Hack API is running"
+  "message": "Hello, authenticated client!"
 }
 ```
 
@@ -175,11 +174,29 @@ This endpoint executes arbitrary Groovy code on the HAC instance. The script par
 **Response:**
 ```json
 {
-  "success": true,
-  "executionResult": "Hello HAC",
-  "outputText": "Hello HAC\n"
+  "executionResult": "",
+  "outputText": "Hello HAC\n",
+  "stacktraceText": ""
 }
 ```
+
+When the script fails, `stacktraceText` holds the stack trace and `outputText` what the script printed before it failed.
+
+#### On the read-only database replica
+
+Add `"replica": true` to run a script that only reads on SAP Commerce's read-only database replica
+(where the environment has one), keeping heavy reports off the primary database:
+
+```sh
+curl -k -X POST https://localhost:8037/execute_groovy \
+  --cert certs/client/client-cert.pem \
+  --key certs/client/client-key.pem \
+  -H 'Content-Type: application/json' \
+  -d '{"hac_url":"https://my-hac","username":"user","password":"pass","replica":true,"script":"println(\"Hello replica\")"}'
+```
+
+The output starts with a `REPLICA=` line saying which data source the script ran on. See
+[Read-only replica](README-client.md#running-on-the-read-only-database-replica) for how it works and what it refuses.
 
 ### 4. Import ImpEx Script
 
@@ -229,7 +246,7 @@ This endpoint uploads an ImpEx file and imports its contents. The file parameter
 ### 6. VPN Tunnel — Status
 
 ```sh
-curl -k -G https://localhost:8037/vpn-service \
+curl -k -G https://localhost:8037/vpn \
   --cert certs/client/client-cert.pem \
   --key certs/client/client-key.pem \
   --data-urlencode 'connection=MyVPN'
@@ -241,68 +258,68 @@ This endpoint retrieves the current status of a VPN tunnel. The connection param
 ```json
 {
   "connection": "MyVPN",
-  "status": "connected",
-  "message": "VPN connection is active"
+  "status": "on"
 }
 ```
+
+`status` is `on` (CONNECTED), `off` (not connected), or `changing` (Tunnelblick is part way through
+connecting, reconnecting or disconnecting). While an operation is running, the response also has an
+`operation` object with its progress.
 
 ### 7. VPN Tunnel — Connect (default timeout)
 
 ```sh
-curl -k -X PUT 'https://localhost:8037/vpn-service?connection=MyVPN&action=on' \
+curl -k -X PUT 'https://localhost:8037/vpn?connection=MyVPN&action=on' \
   --cert certs/client/client-cert.pem \
   --key certs/client/client-key.pem
 ```
 
 This endpoint connects to a VPN tunnel using the default timeout. The connection parameter specifies the VPN connection name, and the action parameter is set to "on".
 
-**Response:**
+**Response (202-style: the operation runs in the background; poll `GET /vpn`):**
 ```json
 {
-  "success": true,
   "connection": "MyVPN",
-  "action": "connect",
-  "message": "VPN connection established"
+  "status": "off",
+  "action": "on",
+  "operation_id": "vpn_op_1765960000_1",
+  "accepted": true
 }
 ```
+
+Once connected, the VPN is turned off again after `timeout` seconds (default `VPN_TIMEOUT`, 60) as a
+safety net. Pass `timeout=0` to leave it on, or `action=revert` to cancel the pending turn-off.
 
 ### 8. VPN Tunnel — Disconnect (30s timeout)
 
 ```sh
-curl -k -X PUT 'https://localhost:8037/vpn-service?connection=MyVPN&action=off&timeout=30' \
+curl -k -X PUT 'https://localhost:8037/vpn?connection=MyVPN&action=off&timeout=30' \
   --cert certs/client/client-cert.pem \
   --key certs/client/client-key.pem
 ```
 
 This endpoint disconnects from a VPN tunnel with a 30-second timeout. The connection parameter specifies the VPN connection name, the action parameter is set to "off", and the timeout parameter specifies the timeout in seconds.
 
-**Response:**
-```json
-{
-  "success": true,
-  "connection": "MyVPN",
-  "action": "disconnect",
-  "message": "VPN connection disconnected"
-}
-```
+**Response:** the same shape as for `on`, with `"action": "off"`. The disconnect is retried in steps
+(`VPN_OFF_RETRY_STEPS`, default `10,30,60` seconds); poll `GET /vpn` for progress.
 
 ### 9. VPN Tunnel — Revert to Previous State
 
 ```sh
-curl -k -X PUT 'https://localhost:8037/vpn-service?connection=MyVPN&action=revert' \
+curl -k -X PUT 'https://localhost:8037/vpn?connection=MyVPN&action=revert' \
   --cert certs/client/client-cert.pem \
   --key certs/client/client-key.pem
 ```
 
-This endpoint reverts the VPN tunnel to its previous state. The connection parameter specifies the VPN connection name, and the action parameter is set to "revert".
+This cancels any VPN operation in progress for the connection, including a pending automatic
+turn-off, and leaves the tunnel as it is.
 
 **Response:**
 ```json
 {
-  "success": true,
   "connection": "MyVPN",
-  "action": "revert",
-  "message": "VPN connection reverted to previous state"
+  "status": "on",
+  "action": "revert_cancelled"
 }
 ```
 
@@ -440,9 +457,14 @@ The API server respects the following environment variables:
 | `HAC_URL`         | Base URL of your Hybris HAC (e.g. `https://my-hac`) | —                                  |
 | `HAC_USERNAME`    | Username for HAC authentication                     | —                                  |
 | `HAC_PASSWORD`    | Password for HAC authentication                     | —                                  |
-| `HAC_TIMEOUT`     | Default timeout for HAC calls (seconds)             | `30` (if unset)                    |
-| `VPN_SCRIPT_PATH` | Path to your VPN control script                     | `/usr/local/bin/tunnel-control.sh` |
+| `HAC_TIMEOUT`     | Default timeout for HAC calls (seconds)             | `30`                               |
+| `VPN_SCRIPT_PATH` | Path to your VPN control script                     | `tunnelblick.zsh`                  |
 | `VPN_TIMEOUT`     | Default auto-revert timeout for VPN (seconds)       | `60`                               |
+| `VPN_OFF_RETRY_STEPS` | Seconds given to each disconnect attempt         | `10,30,60`                         |
+| `VPN_WATCH`       | Connections to keep usable: reconnected when CONNECTED but DNS fails through them | `Work VPN` |
+| `VPN_WATCH_INTERVAL` | Seconds between checks                           | `60`                               |
+| `VPN_WATCH_FAILURES` | Failed checks in a row before reconnecting       | `3`                                |
+| `VPN_WATCH_COOLDOWN` | Seconds to wait after a reconnect                | `300`                              |
 
 Load variables from a `.env` file by default.
 
@@ -621,7 +643,7 @@ The API returns structured JSON responses for all requests, including error cond
    ```sh
    curl -v --cert certs/client/client-cert.pem \
         --key certs/client/client-key.pem \
-        https://localhost:8037/ping
+        https://localhost:8037/
    ```
 
 2. Check certificate chain is complete:

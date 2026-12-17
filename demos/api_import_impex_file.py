@@ -71,7 +71,7 @@ def import_impex_file(retain=False):
             if data.get("file_path"):
                 print(f"🗂️ Retained file: {data['file_path']}")
 
-    except requests.exceptions.HTTPError as e:
+    except requests.exceptions.HTTPError:
         print(f"❌ ImpEx File Import Failed: {response.status_code} {response.text}")
 
     except requests.exceptions.RequestException as e:

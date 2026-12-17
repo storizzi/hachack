@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Stand-in for macOS osascript that plays a fake Tunnelblick, for tests/test_tunnelblick.py.
+
+State lives in $TB_STUB_DIR/state.json: {"configs": {name: state}, "after_connect": {name: [states]},
+"after_disconnect": {name: [states]}, "hang": [verbs], "calls": [...]}. Each state query after a
+connect/disconnect pops the next state from the queued list (the last one sticks)."""
+import json, os, sys, time
+
+path = os.path.join(os.environ["TB_STUB_DIR"], "state.json")
+st = json.load(open(path))
+args = sys.argv[1:]
+lines, argv = [], []
+i = 0
+while i < len(args):
+    if args[i] == "-e":
+        lines.append(args[i + 1]); i += 2
+    else:
+        argv.append(args[i]); i += 1
+src = "\n".join(lines)
+
+def save():
+    json.dump(st, open(path, "w"))
+
+def verb():
+    if "to connect (item 1 of argv)" in src: return "connect"
+    if "to disconnect (item 1 of argv)" in src: return "disconnect"
+    if "state of first configuration" in src: return "state"
+    if "state of configurations" in src: return "list"
+    if "name of configurations" in src: return "exists"
+    return "other"
+
+v = verb()
+st.setdefault("calls", []).append([v] + argv); save()
+if v in st.get("hang", []):
+    time.sleep(3600)
+name = argv[0] if argv else None
+if v == "exists":
+    print("true" if name in st["configs"] else "false")
+elif v == "list":
+    for n, s in st["configs"].items():
+        print(f"{n}\t{s}")
+elif v == "state":
+    if name not in st["configs"]:
+        sys.exit(1)
+    q = st.get("queue", {}).get(name)
+    if q:
+        st["configs"][name] = q.pop(0) if len(q) > 1 else q[0]
+        save()
+    print(st["configs"][name])
+elif v in ("connect", "disconnect"):
+    st.setdefault("queue", {})[name] = list(st.get("after_" + v, {}).get(name, []))
+    save()
+    print("true")

@@ -7,3 +7,5 @@ logs/
 impex/
 backup/
 *.log
+.venv/
+.pytest_cache/

@@ -6,20 +6,25 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from hac_client import HACClient
 
+import argparse
+
+parser = argparse.ArgumentParser(description="Run a Groovy script in HAC")
+parser.add_argument("--replica", action="store_true",
+                    help="run it on the read-only database replica (read-only scripts only)")
+args = parser.parse_args()
+
 # Define HAC instance details
-HAC_URL = "http://localhost:9002/hac"
-USERNAME = "admin"
-PASSWORD = "nimda"
+HAC_URL = os.getenv("HAC_URL", "http://localhost:9002/hac")
+USERNAME = os.getenv("HAC_USERNAME", "admin")
+PASSWORD = os.getenv("HAC_PASSWORD", "nimda")
 
-# Groovy script to execute
+# Groovy script to execute (read only, so it can also run on the replica)
 GROOVY_SCRIPT = """
-$catalog = myProductCatalog
-$catalogVersion = catalogVersion(CatalogVersion.catalog(Catalog.id[default=$catalog]), CatalogVersion.version[default=Staged])[default=$catalog:Staged]
-$lang = en
-
-INSERT_UPDATE Product; code[unique=true]; name[$lang]; description[$lang]; $catalogVersion[unique=true]; ean[allownull=true]; brand
-; 100001 ; Super Widget  ; The latest version of our premium widget. ; ; 1234567890123 ; Acme
-; 100002 ; Budget Widget ; A basic widget at an affordable price.     ; ; 9876543210987 ; BestCo
+import de.hybris.platform.servicelayer.search.FlexibleSearchQuery
+def query = new FlexibleSearchQuery('SELECT {pk} FROM {Product}')
+query.count = 1   // fetch one row; totalCount still counts them all
+println "Products: ${spring.getBean('flexibleSearchService').search(query).totalCount}"
+return "done"
 """
 
 # Create HACClient instance with debug mode ON
@@ -30,7 +35,7 @@ if hac.login().get("success"):
     print("✅ Successfully logged in. Ready to execute commands.")
     
     # Execute Groovy script
-    result = hac.execute_groovy_script(GROOVY_SCRIPT)
+    result = hac.execute_groovy_script(GROOVY_SCRIPT, replica=args.replica)
 
     # Display result
     if result:

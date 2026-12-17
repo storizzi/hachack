@@ -1,0 +1,2 @@
+#!/bin/sh
+exit ${TB_STUB_DNS_RC:-0}

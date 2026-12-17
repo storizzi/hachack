@@ -1,4 +1,4 @@
-# Hac Hack - API for Auto-running Hybris HAC Operations
+# Hac Hack v0.2.0 - API for Auto-running Hybris HAC Operations
 
 A Python library and FastAPI-based HTTP API for automating SAP Commerce / Hybris HAC tasks.
 
@@ -29,6 +29,7 @@ A Python library and FastAPI-based HTTP API for automating SAP Commerce / Hybris
     - [VPN Control](#vpn-control)
     - [Demo Scripts](#demo-scripts)
     - [Release Notes](#release-notes)
+  - [Tests](#tests)
   - [License](#license)
   - [Issues and Feedback](#issues-and-feedback)
 
@@ -47,6 +48,7 @@ This toolkit is designed for developers, system administrators, and DevOps engin
 * **Multiple Integration Approaches**: Choose between API, or client-side Python, optionally using direct VPN control
 * **Authentication**: Secure login to HAC with proper session management
 * **Execute Groovy scripts**: Run arbitrary Groovy code on the HAC for system administration
+* **Read-only replica**: Run read-only Groovy scripts on the read-only database replica, away from the primary database ([how](README-client.md#running-on-the-read-only-database-replica))
 * **Import ImpEx scripts**: Submit ImpEx payloads directly for data management
 * **Upload & import ImpEx files**: Handle file-based batch data operations
 * **Health monitoring**: Check system status and connectivity
@@ -70,6 +72,10 @@ This toolkit is designed for developers, system administrators, and DevOps engin
 | `HAC_TIMEOUT`     | Default timeout for HAC calls (seconds)             | `30` (if unset)                    |
 | `VPN_SCRIPT_PATH` | Path to your VPN control script                     | `/usr/local/bin/tunnel-control.sh` |
 | `VPN_TIMEOUT`     | Default auto-revert timeout for VPN (seconds)       | `60`                               |
+| `VPN_WATCH`       | Connections to keep usable: reconnected when CONNECTED but DNS fails through them | `Work VPN` |
+| `VPN_WATCH_INTERVAL` | Seconds between checks                           | `60`                               |
+| `VPN_WATCH_FAILURES` | Failed checks in a row before reconnecting       | `3`                                |
+| `VPN_WATCH_COOLDOWN` | Seconds to wait after a reconnect                | `300`                              |
 
 Load variables from a `.env` file by default.
 
@@ -292,6 +298,18 @@ This document contains:
 - Bug fixes and security updates
 - Breaking changes and migration instructions
 - Version compatibility information
+
+## Tests
+
+The tests need no HAC server or VPN: HTTP calls are stubbed, and `tunnelblick.zsh` runs against a fake
+Tunnelblick (`tests/stubs/osascript`). With `groovy` installed, the read-replica wrapper is also
+parsed by the Groovy compiler.
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt pytest httpx
+.venv/bin/python -m pytest tests
+```
 
 ## License
 

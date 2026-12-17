@@ -65,7 +65,7 @@ def import_impex_file():
             print("\n✅ ImpEx File Import Successful!")
             print(f"📋 Message: {data['impex_result']}")
 
-    except requests.exceptions.HTTPError as e:
+    except requests.exceptions.HTTPError:
         print(f"❌ ImpEx File Import Failed: {response.status_code} {response.text}")
 
     except requests.exceptions.RequestException as e:
