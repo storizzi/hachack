@@ -16,7 +16,7 @@
 - `tunnelblick.zsh connect` failed straight away when Tunnelblick still read `EXITING` just after the connect command.
 - `tunnelblick.zsh disconnect` with no connection name now disconnects every active connection, as documented.
 - `tunnelblick.zsh` matched connection names as substrings (`g` matched `gd`), and a name with a double quote broke the AppleScript.
-- API: turning the VPN on cancelled its own task and disconnected straight away when an auto-revert timeout was set (the default), instead of after the timeout.
+- API: when the API turned the VPN on, the automatic turn-off (`timeout`, default `VPN_TIMEOUT`) never happened: the operation cancelled itself and reported `cancelled`, and the VPN stayed on. It now turns off after the timeout. **Behaviour change:** callers that relied on the VPN staying on should pass `timeout=0`.
 - API: VPN script calls had no time limit; a stuck script now gets killed. Disconnect attempts pass their step timeout to the script.
 - API: `GET /vpn` reports `changing` for a connection part way up or down, instead of `off`.
 - API and client: with no `HAC_TIMEOUT`, HAC requests had no timeout and could wait for ever; they now default to 30s (API) / 60s (client).

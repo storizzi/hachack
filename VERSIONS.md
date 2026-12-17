@@ -10,7 +10,7 @@
 
 - `tunnelblick.zsh` treats `EXITING` as Tunnelblick's idle state, which is what it is. Disconnect no longer waits out its timeout, and connect no longer fails when the state still reads `EXITING` just after the connect command.
 - No more hangs: AppleScript calls have hard time limits, and waits run on the wall clock. The API kills a VPN script that overruns.
-- The API's VPN ON no longer turns the VPN straight back off when an auto-revert timeout is set.
+- The API's VPN ON now honours its automatic turn-off timeout. Before, the operation cancelled itself and the VPN stayed on. **Behaviour change:** pass `timeout=0` to keep it on.
 - Connection names match exactly and are passed to AppleScript as arguments.
 
 ### Tests
